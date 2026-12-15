@@ -1,5 +1,5 @@
 # SynthDrop
-
+**SynthDrop is a Music Generation and Distribution Guide and Custom Skill that connects Free + free Tier Music Distributors and AI Music Genaration Platforms Together**
 **Prepare an AI-generated single for distributor review.** Start with a music and artwork brief, clean exported stems, measure a master, check commercial permissions and create a private handoff for RouteNote Free.
 
 Python 3.12 · FFmpeg and ffprobe · Pillow · Optional local ACE-Step 1.5
@@ -82,3 +82,5 @@ git push -u origin main
 ```
 
 Keep private work in releases/ outside the tracked files. Never commit contracts, credentials, voice consents, prompts containing private material or unreleased masters. GitHub Actions runs the offline tests. Choose a code licence before inviting reuse. Model weights and third-party software are not bundled.
+
+Made By Mahantesh-075 By Python + ChatGPT
