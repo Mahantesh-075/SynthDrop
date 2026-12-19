@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "synthdrop"
+version = "1.0.0"
+description = "Prepare AI-generated singles for music distributor review with loudness QA, 2026 AI disclosures, multi-distributor profiles, MCP server, and ACE-Step 1.5 provenance."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+authors = [
+  { name = "Mahantesh Haveli" }
+]
+keywords = [
+  "ai-music",
+  "music-distribution",
+  "routenote",
+  "ace-step",
+  "ddex",
+  "ffmpeg",
+  "audio-mastering",
+  "mcp",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "Topic :: Multimedia :: Sound/Audio",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+  "Pillow>=11.3,<14",
+]
+
+[project.optional-dependencies]
+ui = [
+  "gradio>=5.0.0",
+]
+mcp = [
+  "mcp>=1.10.0",
+]
+dev = [
+  "build>=1.2.0",
+  "pytest>=8.0.0",
+]
+
+[project.scripts]
+synthdrop = "synthdrop.__main__:main"
+synthdrop-mcp = "synthdrop.mcp_server:main"
+
+[project.urls]
+Homepage = "https://github.com/Mahantesh-075/SynthDrop"
+Repository = "https://github.com/Mahantesh-075/SynthDrop"
+Issues = "https://github.com/Mahantesh-075/SynthDrop/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["synthdrop"]

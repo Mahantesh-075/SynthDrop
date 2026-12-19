@@ -94,7 +94,7 @@ def measure(path):
     return vals
 
 
-def master(src, out):
+def master(src, out, profile=None):
     if probe(src)["channels"] != 2:
         raise ValueError("Supply a stereo WAV mix.")
     m = measure(src)
@@ -105,7 +105,6 @@ def master(src, out):
         )
     )
     wav = out / "master.wav"
-    flac = out / "delivery.flac"
     ff(
         "-i",
         src,
@@ -121,29 +120,59 @@ def master(src, out):
         "pcm_s24le",
         wav,
     )
-    ff(
-        "-i",
-        wav,
-        "-af",
-        "aresample=osf=s16:dither_method=triangular",
-        "-c:a",
-        "flac",
-        "-sample_fmt",
-        "s16",
-        flac,
-    )
-    fmt = probe(flac)
-    if (
-        fmt["codec_name"],
-        fmt["sample_rate"],
-        fmt["channels"],
-        fmt["bits_per_raw_sample"],
-    ) != ("flac", "44100", 2, "16"):
-        raise ValueError("Delivery format mismatch.")
-    readings = {"source": m, "wav": measure(wav), "flac": measure(flac)}
+    delivery_format = profile.delivery_format if profile else "flac"
+    delivery_bit_depth = profile.delivery_bit_depth if profile else 16
+    strip_metadata = profile.strip_audio_metadata if profile else False
+
+    if delivery_format == "flac":
+        delivery = out / "delivery.flac"
+        ff_args = ["-i", wav]
+        if strip_metadata:
+            ff_args.extend(["-map_metadata", "-1"])
+        ff_args.extend(
+            [
+                "-af",
+                "aresample=osf=s16:dither_method=triangular",
+                "-c:a",
+                "flac",
+                "-sample_fmt",
+                "s16",
+                delivery,
+            ]
+        )
+        ff(*ff_args)
+        fmt = probe(delivery)
+        if (
+            fmt["codec_name"],
+            fmt["sample_rate"],
+            fmt["channels"],
+            fmt["bits_per_raw_sample"],
+        ) != ("flac", "44100", 2, "16"):
+            raise ValueError("Delivery format mismatch.")
+        delivery_key = "flac"
+    else:
+        delivery = out / "delivery.wav"
+        codec = "pcm_s24le" if delivery_bit_depth == 24 else "pcm_s16le"
+        ff_args = ["-i", wav]
+        if strip_metadata:
+            ff_args.extend(["-map_metadata", "-1"])
+        ff_args.extend(["-c:a", codec, "-ar", "44100", delivery])
+        ff(*ff_args)
+        fmt = probe(delivery)
+        if (
+            fmt["codec_name"],
+            fmt["sample_rate"],
+            fmt["channels"],
+            fmt["bits_per_sample"],
+        ) != (codec, "44100", 2, delivery_bit_depth):
+            raise ValueError("Delivery format mismatch.")
+        delivery_key = "delivery"
+
+    readings = {"source": m, "wav": measure(wav), delivery_key: measure(delivery)}
+    readings["delivery_file"] = delivery.name
     readings["pass"] = all(
         abs(readings[k]["input_i"] + 14) <= 0.5 and readings[k]["input_tp"] <= -1.0
-        for k in ("wav", "flac")
+        for k in ("wav", delivery_key)
     )
     return readings
 

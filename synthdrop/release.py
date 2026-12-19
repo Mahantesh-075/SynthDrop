@@ -6,6 +6,13 @@ from datetime import date
 from pathlib import Path
 
 from . import media
+from .disclosure import (
+    apply_acestep_provenance,
+    build_review_v2_template,
+    render_handoff_notes,
+    validate_review_v2,
+)
+from .profiles import get_profile, resolve_profile_id
 from .prompts import prompts
 
 
@@ -23,7 +30,9 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def init(root, style, theme, art):
+def init(root, style, theme, art, distributor="routenote_free"):
+    profile = get_profile(distributor)
+    destination = "RouteNote" if profile.id == "routenote_free" else profile.label
     root.mkdir(parents=True, exist_ok=False)
     save(root / "prompts.json", prompts(style, theme, art))
     save(
@@ -46,7 +55,8 @@ def init(root, style, theme, art):
                 "vocals": "N/A",
                 "artwork": "AI",
             },
-            "destination": "RouteNote",
+            "destination": destination,
+            "distributor_profile": profile.id,
             "stores": ["Spotify"],
             "territories": "",
             "demo": False,
@@ -56,38 +66,113 @@ def init(root, style, theme, art):
     return root
 
 
-def build(root, rev):
+def _profile_from_meta(meta, distributor=None):
+    if distributor:
+        return get_profile(distributor)
+    raw = meta.get("distributor_profile") or meta.get("destination") or "routenote_free"
+    return get_profile(raw)
+
+
+def _delivery_name(form, profile):
+    name = form.get("delivery_file")
+    if name:
+        return name
+    return "delivery.flac" if profile.delivery_format == "flac" else "delivery.wav"
+
+
+def _sync_meta_ai_to_v2(meta, v2):
+    """Pre-fill v2.0 disclosure flags from release.json['ai'] and generator metadata."""
+    ai_map = meta.get("ai") or {}
+    active = {k: v for k, v in ai_map.items() if v in ("AI", "assisted", "human")}
+    used_ai = {k for k, v in active.items() if v in ("AI", "assisted")}
+
+    if not used_ai:
+        v2["provenance"]["ai_involvement_level"] = "human_only"
+    elif active and all(v == "AI" for v in active.values()):
+        v2["provenance"]["ai_involvement_level"] = "fully_ai"
+    else:
+        v2["provenance"]["ai_involvement_level"] = "ai_assisted"
+
+    ddex = v2["disclosures"]["spotify_ddex"]
+    apple = v2["disclosures"]["apple_music_transparency"]
+    if "composition" in used_ai:
+        ddex["composition"] = True
+        apple["composition"] = True
+    if "production" in used_ai:
+        ddex["instrumentation"] = True
+        apple["track"] = True
+    if "lyrics" in used_ai:
+        ddex["lyrics"] = True
+        apple["composition"] = True
+    if "vocals" in used_ai:
+        ddex["vocals"] = True
+        apple["track"] = True
+    if "artwork" in used_ai:
+        apple["artwork"] = True
+
+    generator = str(meta.get("generator") or "").strip()
+    if generator and not v2["provenance"]["tools_used"]:
+        v2["provenance"]["tools_used"].append(
+            {
+                "name": generator,
+                "asset_role": "audio",
+                "platform_url": "",
+                "license_or_plan": str(meta.get("model_and_plan") or "").strip(),
+                "commercial_rights_proof": "",
+                "seed_or_job_id": "",
+            }
+        )
+
+
+def build(root, rev, distributor=None):
     src = root / "mix.wav"
     art = root / "art.png"
+    meta = read(root / "release.json")
+    profile = _profile_from_meta(meta, distributor)
     destination = revision(root, rev)
     if destination.exists():
         raise ValueError("Use a fresh revision.")
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         out = Path(tmp)
         media.cover(art, out / "cover.jpg")
-        qc = media.master(src, out)
+        qc = media.master(src, out, profile=profile)
+        delivery_name = qc.get(
+            "delivery_file",
+            "delivery.flac" if profile.delivery_format == "flac" else "delivery.wav",
+        )
         save(out / "qc.json", qc)
-        save(
-            out / "review.json",
-            {
-                "files": {
-                    n: digest(out / n)
-                    for n in ["delivery.flac", "cover.jpg", "qc.json"]
-                },
-                "metadata_sha256": digest(root / "release.json"),
-                "audio_commercial": False,
-                "art_commercial": False,
-                "lyrics_samples_voices_cleared": False,
-                "credits_and_ai_checked": False,
-                "listened_and_viewed": False,
-                "store_terms_checked": False,
-                "zero_upfront_confirmed": False,
-                "audio_proof": "",
-                "art_proof": "",
-                "store_proof": "",
-                "review_date": "",
+        v2 = build_review_v2_template(
+            release_id=f"{root.name}-{rev}",
+            distributor_profile=profile.id,
+            is_demo=bool(meta.get("demo", False)),
+            artifacts={
+                "master_wav_sha256": digest(out / "master.wav"),
+                "delivery_sha256": digest(out / delivery_name),
+                "cover_jpg_sha256": digest(out / "cover.jpg"),
             },
         )
+        _sync_meta_ai_to_v2(meta, v2)
+        apply_acestep_provenance(root, v2)
+        review_data = {
+            **v2,
+            "delivery_file": delivery_name,
+            "files": {
+                n: digest(out / n) for n in [delivery_name, "cover.jpg", "qc.json"]
+            },
+            "metadata_sha256": digest(root / "release.json"),
+            "audio_commercial": False,
+            "art_commercial": False,
+            "lyrics_samples_voices_cleared": False,
+            "credits_and_ai_checked": False,
+            "listened_and_viewed": False,
+            "store_terms_checked": False,
+            "zero_upfront_confirmed": False,
+            "audio_proof": "",
+            "art_proof": "",
+            "store_proof": "",
+            "review_date": "",
+        }
+        save(out / "review.json", review_data)
         out.rename(destination)
     return qc
 
@@ -98,7 +183,7 @@ def revision(root, rev):
     return root / ("build-" + rev)
 
 
-def validate(root, rev):
+def validate(root, rev, distributor=None, strict_v2=False):
     out = revision(root, rev)
     meta = read(root / "release.json")
     form = read(out / "review.json")
@@ -129,10 +214,16 @@ def validate(root, rev):
     for key in ("composition", "production", "lyrics", "vocals", "artwork"):
         if meta["ai"][key] not in ("AI", "assisted", "human", "N/A"):
             raise ValueError("Check AI contribution fields.")
-    if meta["destination"] != "RouteNote":
+    try:
+        resolve_profile_id(meta["destination"])
+        profile_id = resolve_profile_id(
+            distributor or meta.get("distributor_profile") or meta["destination"]
+        )
+    except ValueError:
         raise ValueError(
             "SoundOn and other routes require manual format and eligibility review."
         )
+    profile = get_profile(profile_id)
     if (
         not isinstance(meta["stores"], list)
         or not meta["stores"]
@@ -162,20 +253,28 @@ def validate(root, rev):
             raise ValueError("Provide local evidence for " + key)
     if digest(root / "release.json") != form["metadata_sha256"]:
         raise ValueError("Metadata changed. Rebuild.")
-    for name in ("delivery.flac", "cover.jpg", "qc.json"):
+    delivery_name = _delivery_name(form, profile)
+    for name in (delivery_name, "cover.jpg", "qc.json"):
         if digest(out / name) != form["files"][name]:
             raise ValueError("Changed file. Rebuild and review.")
     if read(out / "qc.json")["pass"] is not True:
         raise ValueError("Review loudness and peak measurements.")
+    if strict_v2:
+        v2_errors, _ = validate_review_v2({**form, "distributor_profile": profile.id})
+        if v2_errors:
+            raise ValueError("v2.0 disclosure check failed: " + "; ".join(v2_errors))
     return meta
 
 
-def pack(root, rev):
-    meta = validate(root, rev)
+def pack(root, rev, distributor=None, strict_v2=False):
+    meta = validate(root, rev, distributor=distributor, strict_v2=strict_v2)
     out = revision(root, rev)
+    form = read(out / "review.json")
+    profile = _profile_from_meta(meta, distributor)
+    delivery_name = _delivery_name(form, profile)
     target = out / "manual-handoff.zip"
     with zipfile.ZipFile(target, "x") as z:
-        for name in ("delivery.flac", "cover.jpg"):
+        for name in (delivery_name, "cover.jpg"):
             z.write(out / name, name)
         public = {
             k: meta[k]
@@ -195,6 +294,7 @@ def pack(root, rev):
                 "territories",
             )
         }
+        public["distributor_profile"] = profile.id
         z.writestr("metadata.json", json.dumps(public, indent=2, ensure_ascii=False))
         z.writestr(
             "disclosure.txt",
@@ -204,6 +304,10 @@ def pack(root, rev):
             + meta["generator"]
             + "\nArtwork tool: "
             + meta["art_tool"],
+        )
+        z.writestr(
+            "disclosure-handoff.txt",
+            render_handoff_notes({**form, "distributor_profile": profile.id}),
         )
     return str(target)
 

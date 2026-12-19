@@ -143,7 +143,13 @@ class Workflow(unittest.TestCase):
         with zipfile.ZipFile(r.pack(self.root, "test")) as z:
             self.assertEqual(
                 set(z.namelist()),
-                {"delivery.flac", "cover.jpg", "metadata.json", "disclosure.txt"},
+                {
+                    "delivery.flac",
+                    "cover.jpg",
+                    "metadata.json",
+                    "disclosure.txt",
+                    "disclosure-handoff.txt",
+                },
             )
             self.assertIsNone(z.testzip())
         with self.assertRaises(FileExistsError):
